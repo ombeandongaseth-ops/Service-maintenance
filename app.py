@@ -21,7 +21,7 @@ ROLES = ["président", "gérant", "adjoint"]
 # Gérants autorisés (email, nom, rang, atelier). Ajoute les autres ici quand tu m'envoies leurs emails et rangs.
 # rang : "président", "gérant" ou "adjoint" ; atelier : un des ATELIERS ou None
 MANAGERS_SEED = [
-    ("ninon.ombeandonga@2030.ucac-icam.com", "Ninon Ombe Andonga", "président", None),
+    ("ninon.ombeandonga@2030.ucac-icam.com", "Ninon Ombe Andonga", "président", "Informatique"),
 ]
 
 CSS = """
@@ -387,6 +387,11 @@ def student_space():
 
 # ═════════════════════════ ESPACE GÉRANT ═════════════════════════
 def rank_label(user):
+    if user["role"] == "président":
+        label = "Président du service"
+        if user.get("atelier_id"):
+            label += f" · Gérant de l'atelier {atelier_name(user['atelier_id'])}"
+        return label
     label = user["role"].capitalize()
     if user.get("atelier_id"):
         label += f" de l'atelier {atelier_name(user['atelier_id'])}"
