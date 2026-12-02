@@ -1,5 +1,6 @@
 import random
 import sqlite3
+import unicodedata
 from datetime import datetime, timedelta, time
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,12 @@ SESSION_START = time(17, 15)      # début des séances du mercredi
 LATE_AFTER_MIN = 15               # au-delà de 17h30 → "Retard"
 WEDNESDAY = 2
 ROLES = ["président", "gérant", "adjoint"]
+
+# Gérants autorisés (email, nom, rang, atelier). Ajoute les autres ici quand tu m'envoies leurs emails et rangs.
+# rang : "président", "gérant" ou "adjoint" ; atelier : un des ATELIERS ou None
+MANAGERS_SEED = [
+    ("ninon.ombeandonga@2030.ucac-icam.com", "Ninon Ombe Andonga", "président", None),
+]
 
 CSS = """
 <style>
@@ -79,6 +86,12 @@ def db():
     )
     for a in ATELIERS:
         c.execute("INSERT OR IGNORE INTO ateliers(nom) VALUES(?)", (a,))
+    for email, nom, role, at in MANAGERS_SEED:
+        r = c.execute("SELECT id FROM ateliers WHERE nom=?", (at,)).fetchone() if at else None
+        c.execute("INSERT OR IGNORE INTO managers(email,nom,role,atelier_id) VALUES(?,?,?,?)",
+                  (email.strip().lower(), nom, role, r["id"] if r else None))
+        c.execute("UPDATE managers SET nom=?, role=?, atelier_id=? WHERE email=?",
+                  (nom, role, r["id"] if r else None, email.strip().lower()))
     c.commit()
     return c
 
@@ -108,6 +121,24 @@ def today():
 
 def norm(email):
     return (email or "").strip().lower()
+
+
+def _tokens(text):
+    t = unicodedata.normalize("NFKD", text or "").encode("ascii", "ignore").decode().lower()
+    return set(t.replace("-", " ").split())
+
+
+def find_student(email, nom):
+    """Identifie un étudiant par email + nom (le nom saisi doit correspondre à son nom/prénom)."""
+    s = rows("SELECT * FROM students WHERE email=? AND active=1", (norm(email),))
+    if not s:
+        return None, "Email inconnu. Vérifiez l'adresse utilisée lors de l'inscription."
+    given = _tokens(nom)
+    if not given:
+        return None, "Veuillez indiquer votre nom."
+    if not given <= (_tokens(s[0]["nom"]) | _tokens(s[0]["prenom"])):
+        return None, "Le nom ne correspond pas à cet email."
+    return s[0], None
 
 
 def ateliers():
@@ -206,12 +237,10 @@ def get_session(date_iso=None):
     return rows("SELECT * FROM sessions WHERE id=?", (sid,))[0]
 
 
-def check_in(email, atelier_id):
-    email = norm(email)
-    s = rows("SELECT * FROM students WHERE email=? AND active=1", (email,))
-    if not s:
-        return "error", "Email inconnu. Vérifiez l'adresse utilisée lors de l'inscription."
-    s = s[0]
+def check_in(email, nom, atelier_id):
+    s, err = find_student(email, nom)
+    if err:
+        return "error", err
     rot = current_rotation()
     if not rot:
         return "error", "Aucune répartition en cours. Prévenez le gérant."
@@ -264,25 +293,29 @@ def student_space():
     with tab1:
         st.caption("Utilisez l'email communiqué à votre gérant. Vous devez déjà figurer dans la liste du service.")
         with st.form("reg"):
+            nom = st.text_input("Votre nom")
             email = st.text_input("Email d'inscription")
             tel = st.text_input("Téléphone (optionnel)")
             ok = st.form_submit_button("Confirmer mon inscription", type="primary")
         if ok:
-            s = rows("SELECT * FROM students WHERE email=?", (norm(email),))
-            if not s:
-                st.error("Email introuvable. Contactez le gérant de votre atelier pour être ajouté(e).")
+            s, err = find_student(email, nom)
+            if err:
+                st.error(err + " Sinon, contactez le gérant de votre atelier pour être ajouté(e).")
             else:
                 run("UPDATE students SET registered=1, telephone=COALESCE(NULLIF(?, ''), telephone) WHERE id=?",
-                    (tel.strip(), s[0]["id"]))
-                st.success(f"Bienvenue {s[0]['prenom']} {s[0]['nom']} ! Votre inscription est confirmée.")
+                    (tel.strip(), s["id"]))
+                st.success(f"Bienvenue {s['prenom']} {s['nom']} ! Votre inscription est confirmée.")
 
     with tab2:
-        email = st.text_input("Votre email", key="mail_atelier")
-        if email:
-            s = rows("SELECT * FROM students WHERE email=?", (norm(email),))
+        c1, c2 = st.columns(2)
+        nom = c1.text_input("Votre nom", key="nom_atelier")
+        email = c2.text_input("Votre email", key="mail_atelier")
+        if email and nom:
+            st_, err = find_student(email, nom)
+            s = [st_] if st_ else []
             rot = current_rotation()
-            if not s:
-                st.error("Email introuvable.")
+            if err:
+                st.error(err)
             elif not rot:
                 st.warning("Aucune répartition en cours.")
             else:
@@ -295,10 +328,15 @@ def student_space():
                     st.warning("Vous n'êtes pas encore affecté(e) à un atelier.")
 
     with tab3:
-        email = st.text_input("Votre email", key="mail_act")
-        s = rows("SELECT * FROM students WHERE email=?", (norm(email),)) if email else []
-        if email and not s:
-            st.error("Email introuvable.")
+        c1, c2 = st.columns(2)
+        nom = c1.text_input("Votre nom", key="nom_act")
+        email = c2.text_input("Votre email", key="mail_act")
+        s = []
+        if email and nom:
+            st_, err = find_student(email, nom)
+            s = [st_] if st_ else []
+            if err:
+                st.error(err)
         acts = rows("SELECT * FROM activities WHERE statut='ouverte' ORDER BY date_activite")
         if not acts:
             st.info("Aucune activité ouverte pour le moment.")
@@ -328,11 +366,14 @@ def student_space():
             st.caption("⚠️ Si vous répondez « oui » et ne remplissez pas votre obligation, la sanction prévue s'applique.")
 
     with tab4:
-        email = st.text_input("Votre email", key="mail_pres")
-        if email:
-            s = rows("SELECT * FROM students WHERE email=?", (norm(email),))
-            if not s:
-                st.error("Email introuvable.")
+        c1, c2 = st.columns(2)
+        nom = c1.text_input("Votre nom", key="nom_pres")
+        email = c2.text_input("Votre email", key="mail_pres")
+        if email and nom:
+            st_, err = find_student(email, nom)
+            s = [st_] if st_ else []
+            if err:
+                st.error(err)
             else:
                 h = df("SELECT se.date Date, t.nom Atelier, a.status Statut FROM attendance a "
                        "JOIN sessions se ON se.id=a.session_id JOIN ateliers t ON t.id=a.atelier_id "
@@ -345,32 +386,25 @@ def student_space():
 
 
 # ═════════════════════════ ESPACE GÉRANT ═════════════════════════
-def first_setup():
-    hero("🛠️ Configuration initiale", "Créez le compte du président du service")
-    with st.form("setup"):
-        nom = st.text_input("Nom complet")
-        email = st.text_input("Email")
-        ok = st.form_submit_button("Créer", type="primary")
-    if ok and "@" in email:
-        run("INSERT INTO managers(email,nom,role) VALUES(?,?,'président')", (norm(email), nom))
-        st.success("Compte créé. Connectez-vous depuis l'espace gérant.")
-        st.rerun()
+def rank_label(user):
+    label = user["role"].capitalize()
+    if user.get("atelier_id"):
+        label += f" de l'atelier {atelier_name(user['atelier_id'])}"
+    return label
 
 
 def login():
     hero("🔐 Espace gérants", "Connexion par adresse email")
     with st.form("login"):
-        email = st.text_input("Votre email de gérant / adjoint")
-        code = st.text_input("Code d'accès", type="password") if st.secrets.get("access_code") else None
+        email = st.text_input("Votre adresse email")
         ok = st.form_submit_button("Se connecter", type="primary")
     if ok:
         m = rows("SELECT * FROM managers WHERE email=? AND active=1", (norm(email),))
         if not m:
             st.error("Email non autorisé.")
-        elif st.secrets.get("access_code") and code != st.secrets["access_code"]:
-            st.error("Code d'accès incorrect.")
         else:
             st.session_state["user"] = m[0]
+            st.session_state["welcome"] = True
             st.rerun()
 
 
@@ -424,10 +458,12 @@ def page_pointage(user):
                f"{(datetime.combine(today(), SESSION_START) + timedelta(minutes=LATE_AFTER_MIN)).strftime('%H:%M')}")
 
     with st.form("checkin", clear_on_submit=True):
-        email = st.text_input("📧 Étudiant : tapez votre adresse email", placeholder="prenom.nom@exemple.com")
+        c1, c2 = st.columns(2)
+        nom_e = c1.text_input("🧑 Étudiant : votre nom")
+        email = c2.text_input("📧 Votre adresse email d'inscription", placeholder="prenom.nom@exemple.com")
         go = st.form_submit_button("Confirmer ma présence", type="primary")
     if go:
-        kind, msg = check_in(email, aid)
+        kind, msg = check_in(email, nom_e, aid)
         getattr(st, kind)(msg)
 
     rot = current_rotation()
@@ -650,12 +686,13 @@ def page_managers(user):
 
 
 def manager_space():
-    if not rows("SELECT 1 FROM managers LIMIT 1"):
-        return first_setup()
     user = st.session_state.get("user")
     if not user:
         return login()
-    st.sidebar.success(f"{user['nom'] or user['email']}\n\n{user['role']}")
+    if st.session_state.pop("welcome", False):
+        st.toast(f"Bienvenue {user['nom'] or user['email']} !", icon="👋")
+        st.balloons()
+    st.sidebar.success(f"👋 Bienvenue {user['nom'] or user['email']}\n\n**{rank_label(user)}**")
     if st.sidebar.button("Se déconnecter"):
         st.session_state.pop("user")
         st.rerun()
