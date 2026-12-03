@@ -22,6 +22,9 @@ ROLES = ["président", "gérant", "adjoint"]
 # rang : "président", "gérant" ou "adjoint" ; atelier : un des ATELIERS ou None
 MANAGERS_SEED = [
     ("ninon.ombeandonga@2030.ucac-icam.com", "Ninon Ombe Andonga", "président", "Informatique"),
+    ("chekwas.thomas@2030.ucac-icam.com", "Chekwas Thomas", "président", None),
+    ("joas.missamou@2030.ucac-icam.com", "Joas Missamou", "gérant", "Automatisme"),
+    ("gelhs.ndiri@2030.ucac-icam.com", "Gelhs Ndiri", "gérant", "Système"),
 ]
 
 CSS = """
